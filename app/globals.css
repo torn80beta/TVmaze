@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+body {
+  background: radial-gradient(ellipse at 50% 30%, #3e241a 0%, #171214 55%, #100f12 100%);
+  color: #ffc480;
+  font-family: system-ui, sans-serif;
+}
+
+.catalog-title {
+  max-inline-size: 12ch;
+  font-size: clamp(2.75rem, 10vw, 8rem);
+  line-height: 0.95;
+  letter-spacing: -0.07em;
+}
+
+.catalog-title::before {
+  content: "";
+  display: block;
+  inline-size: 3rem;
+  block-size: 0.2rem;
+  margin: 0 auto 1.5rem;
+  background: currentColor;
+}
