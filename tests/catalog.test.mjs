@@ -102,6 +102,47 @@ function installFixture(apiUrl, shows) {
   };
 }
 
+function installSearchClock() {
+  const clearTimeout = window.clearTimeout.bind(window);
+  const timers = new Map();
+  let now = 0;
+  let nextId = -1;
+
+  window.setTimeout = (callback, timeout = 0, ...args) => {
+    const id = nextId--;
+    timers.set(id, { due: now + timeout, run: () => callback(...args) });
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    if (id < 0) timers.delete(id);
+    else clearTimeout(id);
+  };
+  window.advanceSearchClock = (milliseconds) => {
+    now += milliseconds;
+    for (const [id, timer] of timers) {
+      if (timer.due > now) continue;
+      timers.delete(id);
+      timer.run();
+    }
+    // Let React render timer updates without advancing the clock again.
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    });
+  };
+}
+
+function browserEvaluator(send) {
+  return async (expression) => {
+    const { result, exceptionDetails } = await send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  };
+}
+
 test("the catalog times out and recovers in API order on retry without AbortSignal.any", { timeout: 35_000 }, async (t) => {
   const shows = Array.from({ length: 20 }, (_, index) => ({
     id: 20 - index,
@@ -109,11 +150,7 @@ test("the catalog times out and recovers in API order on retry without AbortSign
     image: { medium: "https://static.tvmaze.com/uploads/images/fixture.jpg" },
   }));
   const send = await openChrome(t);
-  const evaluate = async (expression) => {
-    const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, returnByValue: true });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-    return result.value;
-  };
+  const evaluate = browserEvaluator(send);
 
   await send("Page.enable");
   await send("Page.addScriptToEvaluateOnNewDocument", {
@@ -134,4 +171,67 @@ test("the catalog times out and recovers in API order on retry without AbortSign
     return titles.length > 0 ? titles : null;
   })()`), "the recovered catalog");
   assert.deepEqual(titles, shows.map((show) => show.name));
+});
+
+test("title search waits for the last edit and filters the catalog in API order", { timeout: 35_000 }, async (t) => {
+  const matchingTitles = ["The Space Station", "Deep Space"];
+  const titles = [matchingTitles[0], "Ocean", matchingTitles[1], ...Array.from(
+    { length: 17 }, (_, index) => `Fixture show ${index + 1}`,
+  )];
+  const shows = titles.map((name, index) => ({
+    id: index + 1,
+    name,
+    image: { medium: "https://static.tvmaze.com/uploads/images/fixture.jpg" },
+  }));
+  const send = await openChrome(t);
+  const evaluate = browserEvaluator(send);
+  const visibleTitles = () => evaluate("[...document.querySelectorAll('main article h2')].map((title) => title.textContent)");
+  const status = () => evaluate("document.querySelector('main [role=status]')?.textContent");
+  const advanceClock = (milliseconds) => evaluate(`window.advanceSearchClock(${milliseconds})`);
+  const enterQuery = async (query) => {
+    await evaluate("document.querySelector('input[type=search]').select()");
+    if (query) {
+      await send("Input.insertText", { text: query });
+    } else {
+      await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+    }
+    assert.equal(await evaluate("document.activeElement.value"), query);
+  };
+
+  await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(${installFixture})(${JSON.stringify(apiUrl)}, ${JSON.stringify(shows)});
+      window.tvmazeFixtureReady = true;`,
+  });
+  await send("Network.enable");
+  await send("Network.setBlockedURLs", { urls: [shows[0].image.medium] });
+  const navigation = await send("Page.navigate", { url: homeUrl });
+  assert.equal(navigation.errorText, undefined);
+
+  await waitFor(() => evaluate("document.querySelector('input[type=search]')?.labels[0]?.textContent === 'Search by title'"), "the labeled search field");
+  assert.deepEqual(await visibleTitles(), titles);
+  await evaluate(`(${installSearchClock})();`);
+
+  await enterQuery("Ocean");
+  await advanceClock(400);
+  assert.deepEqual(await visibleTitles(), titles);
+  await enterQuery("  sPaCe  ");
+  await advanceClock(499);
+  assert.deepEqual(await visibleTitles(), titles);
+  assert.equal(await status(), "");
+  await advanceClock(1);
+  assert.deepEqual(await visibleTitles(), matchingTitles);
+
+  await enterQuery("a nonexistent show");
+  await advanceClock(500);
+  assert.equal(await status(), "No TV shows found.");
+  assert.deepEqual(await visibleTitles(), []);
+
+  await enterQuery("");
+  await advanceClock(499);
+  assert.equal(await status(), "No TV shows found.");
+  await advanceClock(1);
+  assert.deepEqual(await visibleTitles(), titles);
+  assert.equal(await status(), "");
 });

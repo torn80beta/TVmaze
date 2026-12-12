@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   background: radial-gradient(ellipse at 50% 30%, #3e241a 0%, #171214 55%, #100f12 100%);
   color: #ffc480;
@@ -23,13 +27,13 @@ body {
 
 .catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
   gap: 1rem;
 }
 
 @media (width >= 48rem) {
   .catalog-grid {
-    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
     gap: 1.25rem;
   }
 }

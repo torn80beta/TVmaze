@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 const catalogUrl = "https://api.tvmaze.com/shows?page=0";
 const cardCount = 20;
 const requestTimeout = 15_000;
+const searchDelay = 500;
 
 type Show = {
   id: number;
@@ -134,6 +135,15 @@ function CatalogLoading() {
 export default function Catalog() {
   const [state, setState] = useState<CatalogState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const [search, setSearch] = useState("");
+  const [titleFilter, setTitleFilter] = useState("");
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      setTitleFilter(search.trim().toLowerCase());
+    }, searchDelay);
+    return () => window.clearTimeout(timeout);
+  }, [search]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -168,10 +178,29 @@ export default function Catalog() {
   }, [attempt]);
 
   if (state.status === "ready") {
+    const matchingShows = state.shows.filter((show) => show.name.toLowerCase().includes(titleFilter));
+
     return (
-      <ul className="catalog-grid" aria-label="TV shows">
-        {state.shows.map((show) => <ShowCard key={show.id} show={show} />)}
-      </ul>
+      <>
+        <div className="mb-6 max-w-sm">
+          <label className="mb-2 block font-semibold" htmlFor="catalog-search">Search by title</label>
+          <input
+            className="w-full rounded-md border border-[#ffc480]/40 bg-[#241b1c] px-3 py-2 text-[#fff0e4] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc480]"
+            id="catalog-search"
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        <div role="status">
+          {matchingShows.length === 0 && <p>No TV shows found.</p>}
+        </div>
+        {matchingShows.length > 0 && (
+          <ul className="catalog-grid" aria-label="TV shows">
+            {matchingShows.map((show) => <ShowCard key={show.id} show={show} />)}
+          </ul>
+        )}
+      </>
     );
   }
 
