@@ -133,3 +133,89 @@ body {
     gap: 1.25rem;
   }
 }
+
+.show-card-trigger {
+  cursor: pointer;
+}
+
+.show-card-trigger::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 0.75rem;
+  content: "";
+}
+
+.show-card-trigger:focus-visible {
+  outline: none;
+}
+
+.show-card-trigger:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+html:has(.show-dialog[open]) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+.show-dialog {
+  inset: 0;
+  box-sizing: border-box;
+  inline-size: min(44rem, calc(100% - 2rem));
+  max-block-size: calc(100dvh - 2rem);
+  margin: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--panel-border);
+  border-radius: 0.875rem;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1rem 3rem rgb(0 0 0 / 30%);
+}
+
+.show-dialog::backdrop {
+  background: rgb(0 0 0 / 64%);
+}
+
+.show-dialog-header {
+  position: sticky;
+  z-index: 1;
+  inset-block-start: 0;
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem;
+  border-block-end: 1px solid var(--divider);
+  background: var(--surface);
+}
+
+.show-dialog-body {
+  display: grid;
+  align-items: start;
+  gap: 1.25rem;
+  padding: 1rem;
+}
+
+.show-dialog-poster {
+  inline-size: min(100%, 9rem);
+  block-size: auto;
+  justify-self: center;
+  border-radius: 0.5rem;
+}
+
+@media (width >= 40rem) {
+  .show-dialog-header,
+  .show-dialog-body {
+    padding: 1.25rem;
+  }
+
+  .show-dialog-body[data-poster="true"] {
+    grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  }
+
+  .show-dialog-poster {
+    inline-size: 100%;
+  }
+}

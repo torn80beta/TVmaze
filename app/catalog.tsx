@@ -1,12 +1,15 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 
-const catalogUrl = "https://api.tvmaze.com/shows?page=0";
+const showsUrl = "https://api.tvmaze.com/shows";
+const catalogUrl = `${showsUrl}?page=0`;
 const cardCount = 20;
+const castCount = 6;
 const requestTimeout = 15_000;
 const searchDelay = 500;
+const dateFormat = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
 
 type Show = {
   id: number;
@@ -15,7 +18,16 @@ type Show = {
   genres: string[];
   year?: string;
   rating?: number;
+  summary: string[];
+  status?: string;
+  premiered?: string;
+  ended?: string;
+  runtime?: number;
+  network?: string;
+  platform?: string;
 };
+
+type CastMember = { actor: string; character: string };
 
 type CatalogState =
   | { status: "loading" | "error" }
@@ -25,6 +37,40 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     return value as Record<string, unknown>;
   }
+}
+
+function readText(value: unknown) {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (text && !/^(null|undefined)$/i.test(text)) return text;
+  }
+}
+
+function readDate(value: unknown) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+
+  const date = new Date(value);
+  if (Number.isFinite(date.getTime()) && date.toISOString().startsWith(value)) return value;
+}
+
+function readRuntime(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+}
+
+function readSummary(value: unknown) {
+  if (typeof value !== "string") return [];
+
+  // Template content stays inert. Only its text is rendered.
+  const template = document.createElement("template");
+  template.innerHTML = value;
+  for (const element of template.content.querySelectorAll("script, style, template")) element.remove();
+  for (const lineBreak of template.content.querySelectorAll("br")) lineBreak.replaceWith("\n");
+  for (const paragraph of template.content.querySelectorAll("p, div, li")) paragraph.after("\n\n");
+
+  return (template.content.textContent ?? "").split(/\n\s*\n/).flatMap((paragraph) => {
+    const text = readText(paragraph.replace(/\s+/g, " "));
+    return text ? [text] : [];
+  });
 }
 
 function readShows(payload: unknown): Show[] {
@@ -38,14 +84,14 @@ function readShows(payload: unknown): Show[] {
   for (const entry of payload) {
     const show = readRecord(entry);
     const poster = readRecord(show?.image)?.medium;
+    const name = readText(show?.name);
 
     if (
       !show ||
       typeof show.id !== "number" ||
       !Number.isSafeInteger(show.id) ||
       ids.has(show.id) ||
-      typeof show.name !== "string" ||
-      !show.name.trim() ||
+      !name ||
       typeof poster !== "string" ||
       !poster.startsWith("https://static.tvmaze.com/uploads/images/")
     ) {
@@ -53,15 +99,23 @@ function readShows(payload: unknown): Show[] {
     }
 
     const average = readRecord(show.rating)?.average;
+    const premiered = readDate(show.premiered);
     shows.push({
       id: show.id,
-      name: show.name,
+      name,
       poster,
       genres: Array.isArray(show.genres)
-        ? show.genres.filter((genre): genre is string => typeof genre === "string" && Boolean(genre.trim()))
+        ? show.genres.map(readText).filter((genre): genre is string => genre !== undefined)
         : [],
-      year: typeof show.premiered === "string" ? /^\d{4}(?=-)/.exec(show.premiered)?.[0] : undefined,
+      year: premiered?.slice(0, 4),
       rating: typeof average === "number" && Number.isFinite(average) ? average : undefined,
+      summary: readSummary(show.summary),
+      status: readText(show.status),
+      premiered,
+      ended: readDate(show.ended),
+      runtime: readRuntime(show.averageRuntime) ?? readRuntime(show.runtime),
+      network: readText(readRecord(show.network)?.name),
+      platform: readText(readRecord(show.webChannel)?.name),
     });
     ids.add(show.id);
 
@@ -73,13 +127,27 @@ function readShows(payload: unknown): Show[] {
   throw new Error("TVmaze returned too few shows with posters.");
 }
 
-function ShowCard({ show }: { show: Show }) {
+function readCast(payload: unknown): CastMember[] {
+  if (!Array.isArray(payload)) return [];
+
+  const cast: CastMember[] = [];
+  for (const entry of payload) {
+    const member = readRecord(entry);
+    const actor = readText(readRecord(member?.person)?.name);
+    const character = readText(readRecord(member?.character)?.name);
+    if (actor && character) cast.push({ actor, character });
+    if (cast.length === castCount) break;
+  }
+  return cast;
+}
+
+function ShowCard({ show, onSelect }: { show: Show; onSelect: (show: Show, trigger: HTMLButtonElement) => void }) {
   const [posterFailed, setPosterFailed] = useState(false);
 
   return (
     <li className="min-w-0">
-      <article className="h-full overflow-hidden rounded-xl bg-(--surface) ring-1 ring-inset ring-(--card-border)">
-        <div className="relative grid aspect-[21/29] place-items-center bg-(--poster)">
+      <article className="relative h-full rounded-xl bg-(--surface) ring-1 ring-inset ring-(--card-border)">
+        <div className="relative grid aspect-[21/29] place-items-center overflow-hidden rounded-t-xl bg-(--poster)">
           {posterFailed ? (
             <span className="px-2 text-center text-sm text-(--muted-text)">Poster unavailable</span>
           ) : (
@@ -94,7 +162,16 @@ function ShowCard({ show }: { show: Show }) {
           )}
         </div>
         <div className="space-y-2 p-3 sm:p-4">
-          <h2 className="text-base leading-tight font-bold text-(--text) sm:text-lg">{show.name}</h2>
+          <h2 className="text-base leading-tight font-bold text-(--text) sm:text-lg">
+            <button
+              className="show-card-trigger text-left"
+              type="button"
+              aria-haspopup="dialog"
+              onClick={(event) => onSelect(show, event.currentTarget)}
+            >
+              {show.name}
+            </button>
+          </h2>
           {show.genres.length > 0 && (
             <p className="text-sm leading-snug text-(--muted-text)">{show.genres.join(" · ")}</p>
           )}
@@ -109,6 +186,128 @@ function ShowCard({ show }: { show: Show }) {
         </div>
       </article>
     </li>
+  );
+}
+
+function isOutsideDialog(event: MouseEvent<HTMLDialogElement>) {
+  if (event.target !== event.currentTarget) return false;
+
+  const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+}
+
+function ShowDialog({ show, onClose }: { show: Show; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const startedOutside = useRef(false);
+  const [cast, setCast] = useState<CastMember[]>([]);
+  const [posterFailed, setPosterFailed] = useState(false);
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+
+    if (!element.open) element.showModal();
+    closeButton.current?.focus();
+
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), requestTimeout);
+    async function loadCast() {
+      try {
+        const response = await fetch(`${showsUrl}/${show.id}/cast`, { signal: controller.signal });
+        if (!response.ok) return;
+
+        const members = readCast(await response.json());
+        if (element?.open && !controller.signal.aborted) setCast(members);
+      } catch {
+        // Keep the cast section hidden if its request fails.
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    }
+
+    void loadCast();
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [show.id]);
+
+  const details = [
+    ["Genres", show.genres.join(", ")],
+    ["Rating", show.rating !== undefined ? `${show.rating.toFixed(1)}/10` : undefined],
+    ["Status", show.status],
+    ["Premiered", show.premiered && dateFormat.format(new Date(show.premiered))],
+    ["Ended", show.ended && dateFormat.format(new Date(show.ended))],
+    ["Episode runtime", show.runtime && `${show.runtime} min`],
+    ["Network", show.network],
+    ["Streaming platform", show.platform],
+  ].filter(([, value]) => value);
+
+  return (
+    <dialog
+      className="show-dialog"
+      ref={dialog}
+      aria-labelledby="show-dialog-title"
+      onClose={onClose}
+      onPointerDown={(event) => { startedOutside.current = isOutsideDialog(event); }}
+      onClick={(event) => {
+        if (startedOutside.current && isOutsideDialog(event)) event.currentTarget.close();
+        startedOutside.current = false;
+      }}
+    >
+      <header className="show-dialog-header">
+        <h2 id="show-dialog-title" className="min-w-0 text-xl font-bold break-words sm:text-2xl">{show.name}</h2>
+        <button
+          ref={closeButton}
+          className="rounded-md border border-(--control-border) px-3 py-2 font-semibold text-(--accent) hover:bg-(--poster) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent)"
+          type="button"
+          onClick={() => dialog.current?.close()}
+        >
+          Close
+        </button>
+      </header>
+      <div className="show-dialog-body" data-poster={!posterFailed}>
+        {!posterFailed && (
+          <Image
+            className="show-dialog-poster"
+            src={show.poster}
+            alt=""
+            width={210}
+            height={295}
+            unoptimized
+            onError={() => setPosterFailed(true)}
+          />
+        )}
+        <div className="min-w-0 space-y-5 wrap-anywhere">
+          {show.summary.length > 0 && (
+            <div className="space-y-2">
+              {show.summary.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+            </div>
+          )}
+          {details.length > 0 && (
+            <dl className="space-y-2">
+              {details.map(([label, value]) => (
+                <div key={label} className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-2">
+                  <dt className="font-semibold">{label}</dt>
+                  <dd className="text-(--muted-text)">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {cast.length > 0 && (
+            <section aria-labelledby="show-cast-title">
+              <h3 id="show-cast-title" className="mb-2 font-bold">Cast</h3>
+              <ul className="space-y-1">
+                {cast.map(({ actor, character }, index) => (
+                  <li key={index}><span className="font-semibold">{actor}</span> as {character}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      </div>
+    </dialog>
   );
 }
 
@@ -137,6 +336,9 @@ export default function Catalog() {
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState("");
   const [titleFilter, setTitleFilter] = useState("");
+  const [selectedShow, setSelectedShow] = useState<Show | null>(null);
+  const cardTrigger = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const timeout = window.setTimeout(() => {
@@ -185,6 +387,7 @@ export default function Catalog() {
         <div className="mb-6 max-w-sm">
           <label className="mb-2 block font-semibold" htmlFor="catalog-search">Search by title</label>
           <input
+            ref={searchInput}
             className="w-full rounded-md border border-(--control-border) bg-(--surface) px-3 py-2 text-(--text) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent)"
             id="catalog-search"
             type="search"
@@ -197,8 +400,20 @@ export default function Catalog() {
         </div>
         {matchingShows.length > 0 && (
           <ul className="catalog-grid" aria-label="TV shows">
-            {matchingShows.map((show) => <ShowCard key={show.id} show={show} />)}
+            {matchingShows.map((show) => (
+              <ShowCard key={show.id} show={show} onSelect={(selection, trigger) => {
+                cardTrigger.current = trigger;
+                setSelectedShow(selection);
+              }} />
+            ))}
           </ul>
+        )}
+        {selectedShow && (
+          <ShowDialog key={selectedShow.id} show={selectedShow} onClose={() => {
+            setSelectedShow(null);
+            const trigger = cardTrigger.current;
+            (trigger?.isConnected ? trigger : searchInput.current)?.focus();
+          }} />
         )}
       </>
     );

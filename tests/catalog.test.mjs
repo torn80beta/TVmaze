@@ -358,3 +358,166 @@ test("title search waits for the last edit and filters the catalog in API order"
   assert.deepEqual(await visibleTitles(), titles);
   assert.equal(await status(), "");
 });
+
+test("show details handle selection, missing data, dismissal, and cast requests", { timeout: 35_000 }, async (t) => {
+  const poster = "https://static.tvmaze.com/uploads/images/fixture.jpg";
+  const shows = Array.from({ length: 20 }, (_, index) => ({
+    id: index + 1,
+    name: `Fixture show ${index + 1}`,
+    image: { medium: poster },
+  }));
+  Object.assign(shows[0], {
+    summary: "<p>A <b>summary</b> &amp; details.</p><p>Another paragraph.</p><script>Ignored</script>",
+    genres: ["Drama"],
+    rating: { average: 8.4 },
+    status: "Ended",
+    premiered: "2013-06-24",
+    ended: "2015-09-10",
+    averageRuntime: 42,
+    runtime: 60,
+    network: { name: "Fixture Network" },
+    webChannel: { name: "Fixture Stream" },
+  });
+  Object.assign(shows[1], {
+    summary: "<p>&nbsp;</p>",
+    genres: [],
+    premiered: "2023-02-30",
+    ended: null,
+    status: " ",
+    rating: { average: null },
+    averageRuntime: null,
+    runtime: 25,
+    network: { name: null },
+  });
+
+  const actors = Array.from({ length: 7 }, (_, index) => ({
+    person: { name: `Actor ${index + 1}` },
+    character: { name: `Character ${index + 1}` },
+  }));
+  const send = await openChrome(t);
+  const evaluate = browserEvaluator(send);
+  const buttons = "document.querySelectorAll('article button[aria-haspopup=dialog]')";
+  const dialog = "document.querySelector('dialog[open]')";
+  const waitForTitle = (number) => waitFor(
+    () => evaluate(`${dialog}?.querySelector('h2')?.textContent === 'Fixture show ${number}'`),
+    `the dialog for show ${number}`,
+  );
+  const waitForClose = (index) => waitFor(
+    () => evaluate(`!document.querySelector('dialog') && document.activeElement === ${buttons}[${index}]`),
+    "dialog removal and focus restoration",
+  );
+
+  async function click(x, y) {
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x, y });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x, y });
+  }
+
+  async function press(key, code, virtualKeyCode) {
+    const params = { key, code, windowsVirtualKeyCode: virtualKeyCode };
+    await send("Input.dispatchKeyEvent", key === "Enter"
+      ? { ...params, type: "keyDown", text: "\r", unmodifiedText: "\r" }
+      : { ...params, type: "rawKeyDown" });
+    await send("Input.dispatchKeyEvent", { ...params, type: "keyUp" });
+  }
+
+  await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      const fetch = window.fetch.bind(window);
+      const state = window.castFixture = { requests: [], aborted: [], completed: [] };
+      const actors = ${JSON.stringify(actors)};
+      window.fetch = async (url, options) => {
+        if (url === ${JSON.stringify(apiUrl)}) return Response.json(${JSON.stringify(shows)});
+        const match = /\\/shows\\/(\\d+)\\/cast$/.exec(String(url));
+        if (!match) return fetch(url, options);
+        await Promise.resolve();
+        options.signal.throwIfAborted();
+        const id = Number(match[1]);
+        state.requests.push(id);
+        if (id === 1 && state.defer) {
+          options.signal.addEventListener("abort", () => state.aborted.push(id), { once: true });
+          return new Promise((resolve) => {
+            state.finish = () => resolve(Response.json([
+              { person: { name: "Outdated actor" }, character: { name: "Outdated character" } },
+            ]));
+          });
+        }
+        if (id === 1) return Response.json([{ person: { name: "Incomplete" } }, ...actors]);
+        state.completed.push(id);
+        return id === 2 ? Response.json([]) : new Response(null, { status: 503 });
+      };
+    })();`,
+  });
+  await send("Network.enable");
+  await send("Network.setBlockedURLs", { urls: [poster] });
+  const navigation = await send("Page.navigate", { url: homeUrl });
+  assert.equal(navigation.errorText, undefined);
+  await waitFor(() => evaluate(`${buttons}.length === 20`), "the catalog cards");
+  assert.deepEqual(await evaluate("window.castFixture.requests"), []);
+
+  const imagePoint = await evaluate(`(() => {
+    const { left, top, width, height } = document.querySelector('article > div').getBoundingClientRect();
+    return { x: left + width / 2, y: top + height / 2 };
+  })()`);
+  await click(imagePoint.x, imagePoint.y);
+  await waitForTitle(1);
+  assert.equal(await evaluate("document.activeElement.textContent"), "Close");
+  assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll("p")].map(({ textContent }) => textContent)`), [
+    "A summary & details.", "Another paragraph.",
+  ]);
+  assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll("dd")].map(({ textContent }) => textContent)`), [
+    "Drama", "8.4/10", "Ended", "June 24, 2013", "September 10, 2015", "42 min", "Fixture Network", "Fixture Stream",
+  ]);
+  await waitFor(() => evaluate(`${dialog}.querySelectorAll("section li").length === 6`), "the six cast members");
+  assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll("section li")].map(({ textContent }) => textContent)`),
+    actors.slice(0, 6).map(({ person, character }) => `${person.name} as ${character.name}`));
+  const headingPoint = await evaluate(`(() => {
+    const { left, top } = ${dialog}.querySelector("h2").getBoundingClientRect();
+    return { x: left + 2, y: top + 2 };
+  })()`);
+  await click(headingPoint.x, headingPoint.y);
+  assert.ok(await evaluate(`!!${dialog}`));
+  await evaluate(`${dialog}.querySelector('button').click()`);
+  await waitForClose(0);
+
+  await evaluate("window.castFixture.defer = true");
+  await press("Enter", "Enter", 13);
+  await waitForTitle(1);
+  await waitFor(() => evaluate("typeof window.castFixture.finish === 'function'"), "the pending cast request");
+  assert.equal(await evaluate(`${dialog}.querySelectorAll("section").length`), 0);
+  await press("Escape", "Escape", 27);
+  await waitForClose(0);
+  assert.deepEqual(await evaluate("window.castFixture.aborted"), [1]);
+
+  await evaluate(`${buttons}[1].focus()`);
+  await press(" ", "Space", 32);
+  await waitForTitle(2);
+  await waitFor(() => evaluate("window.castFixture.completed.includes(2)"), "the empty cast response");
+  await evaluate(`new Promise((resolve) => {
+    window.castFixture.finish();
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  })`);
+  assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll("dt, dd")].map(({ textContent }) => textContent)`), [
+    "Episode runtime", "25 min",
+  ]);
+  assert.equal(await evaluate(`${dialog}.querySelectorAll("p, section").length`), 0);
+  assert.doesNotMatch(await evaluate(`${dialog}.textContent`), /undefined|null|Outdated/);
+  await click(2, 2);
+  await waitForClose(1);
+
+  await evaluate(`${buttons}[2].click()`);
+  await waitForTitle(3);
+  await waitFor(() => evaluate("window.castFixture.completed.includes(3)"), "the unsuccessful cast response");
+  assert.equal(await evaluate(`${dialog}.querySelectorAll("p, dl, section").length`), 0);
+
+  await t.test("clicking at the right edge of a narrow viewport dismisses the dialog", async () => {
+    await send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 780,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await click(388, 100);
+    await waitForClose(2);
+  });
+});
