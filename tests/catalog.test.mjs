@@ -163,14 +163,137 @@ test("the catalog times out and recovers in API order on retry without AbortSign
 
   await waitFor(() => evaluate(`document.querySelector('main [role="alert"]')?.textContent ===
     'Unable to load TV shows. Please try again.'`), "the timeout message");
-  assert.equal(await evaluate("document.querySelector('main button')?.textContent.trim()"), "Try again");
-  await evaluate("window.tvmazeFixtureReady = true; document.querySelector('main button').click()");
+  const retryButton = "document.querySelector('main [role=alert] + button')";
+  assert.equal(await evaluate(`${retryButton}?.textContent.trim()`), "Try again");
+  await evaluate(`window.tvmazeFixtureReady = true; ${retryButton}.click()`);
 
   const titles = await waitFor(() => evaluate(`(() => {
     const titles = [...document.querySelectorAll('main article h2')].map((title) => title.textContent);
     return titles.length > 0 ? titles : null;
   })()`), "the recovered catalog");
   assert.deepEqual(titles, shows.map((show) => show.name));
+});
+
+test("the saved light theme is visible before the client scripts run", { timeout: 35_000 }, async (t) => {
+  const send = await openChrome(t);
+  const evaluate = browserEvaluator(send);
+  const waitForInitialPage = () => waitFor(() => evaluate("document.readyState === 'complete' && !!document.querySelector('main h1')"), "the server-rendered page");
+
+  await send("Page.enable");
+  await send("Network.enable");
+  await send("Network.setBlockedURLs", { urls: ["*/_next/static/*.js*"] });
+  const navigation = await send("Page.navigate", { url: homeUrl });
+  assert.equal(navigation.errorText, undefined);
+  await waitForInitialPage();
+
+  const lastLoad = await evaluate("performance.timeOrigin");
+  await evaluate("localStorage.setItem('tvmaze-theme', 'light')");
+  await send("Page.reload");
+  await waitFor(() => evaluate(`performance.timeOrigin !== ${lastLoad}`), "a fresh page load");
+  await waitForInitialPage();
+
+  assert.equal(await evaluate("document.querySelector('main [role=status]')?.textContent"), "Loading TV shows…");
+  assert.equal(await evaluate("getComputedStyle(document.documentElement).colorScheme"), "light");
+});
+
+test("the theme switch updates the catalog colors and restores both themes on reload", { timeout: 35_000 }, async (t) => {
+  const shows = Array.from({ length: 20 }, (_, index) => ({
+    id: index + 1,
+    name: `Fixture show ${index + 1}`,
+    image: { medium: "https://static.tvmaze.com/uploads/images/fixture.jpg" },
+  }));
+  const send = await openChrome(t);
+  const evaluate = browserEvaluator(send);
+  const themeSwitch = "document.querySelector('header [role=switch]')";
+  const waitForCatalog = () => waitFor(() => evaluate("document.querySelectorAll('main article').length === 20"), "the catalog");
+  const readColors = () => evaluate(`[
+    getComputedStyle(document.body).backgroundImage,
+    getComputedStyle(document.body).color,
+    getComputedStyle(document.querySelector('main article')).backgroundColor,
+    getComputedStyle(document.querySelector('#catalog-search')).backgroundColor,
+  ]`);
+  async function waitForTheme(theme) {
+    const checked = theme === "dark" ? "true" : "false";
+    await waitFor(() => evaluate(`document.documentElement.dataset.theme === '${theme}' &&
+      ${themeSwitch}?.getAttribute('aria-checked') === '${checked}' &&
+      getComputedStyle(document.documentElement).colorScheme === '${theme}'`), `the ${theme} theme`);
+  }
+
+  async function reloadInTheme(theme, colors) {
+    const lastLoad = await evaluate("performance.timeOrigin");
+    await send("Page.reload");
+    await waitFor(() => evaluate(`performance.timeOrigin !== ${lastLoad}`), "a fresh page load");
+    await waitForCatalog();
+    await waitForTheme(theme);
+    assert.deepEqual(await readColors(), colors);
+  }
+
+  await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(${installFixture})(${JSON.stringify(apiUrl)}, ${JSON.stringify(shows)}); window.tvmazeFixtureReady = true;`,
+  });
+  await send("Network.enable");
+  await send("Network.setBlockedURLs", { urls: [shows[0].image.medium] });
+  const navigation = await send("Page.navigate", { url: homeUrl });
+  assert.equal(navigation.errorText, undefined);
+
+  await waitForCatalog();
+  assert.equal(await evaluate(`${themeSwitch}.getAttribute('aria-label')`), "Dark theme");
+  assert.equal(await evaluate("localStorage.getItem('tvmaze-theme')"), null);
+  await waitForTheme("dark");
+  const darkColors = await readColors();
+
+  await t.test("forced colors show the active position and both icons", async () => {
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+    const readIndicator = () => evaluate(`(() => {
+      const button = ${themeSwitch};
+      const track = getComputedStyle(button);
+      const thumb = getComputedStyle(button, "::before");
+      return {
+        outlined: thumb.borderTopStyle === "solid" && thumb.borderTopWidth !== "0px",
+        contrasting: thumb.borderTopColor !== track.backgroundColor,
+        iconsVisible: [...button.querySelectorAll("svg")].every((icon) => getComputedStyle(icon).color === thumb.borderTopColor),
+        position: thumb.transform,
+      };
+    })()`);
+    const darkIndicator = await readIndicator();
+    await evaluate(`${themeSwitch}.click()`);
+    await waitFor(() => evaluate(`${themeSwitch}.getAttribute('aria-checked') === 'false'`), "the light position in forced colors");
+    const lightIndicator = await readIndicator();
+    await send("Emulation.setEmulatedMedia", { features: [] });
+
+    assert.ok(darkIndicator.outlined && darkIndicator.contrasting && darkIndicator.iconsVisible, "the dark position is visible");
+    assert.ok(lightIndicator.outlined && lightIndicator.contrasting && lightIndicator.iconsVisible, "the light position is visible");
+    assert.notEqual(lightIndicator.position, darkIndicator.position);
+  });
+
+  assert.equal(await evaluate("localStorage.getItem('tvmaze-theme')"), "light");
+  const lightColors = await readColors();
+  for (const [index, color] of lightColors.entries()) {
+    assert.notEqual(color, darkColors[index]);
+  }
+  await reloadInTheme("light", lightColors);
+
+  await evaluate(`${themeSwitch}.focus()`);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+  await waitForTheme("dark");
+  assert.equal(await evaluate("localStorage.getItem('tvmaze-theme')"), "dark");
+  assert.deepEqual(await readColors(), darkColors);
+  await reloadInTheme("dark", darkColors);
+
+  await evaluate("localStorage.setItem('tvmaze-theme', 'unknown')");
+  await reloadInTheme("dark", darkColors);
+
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `Object.defineProperty(window, "localStorage", {
+      get() { throw new DOMException("Storage is blocked", "SecurityError"); }
+    });`,
+  });
+  await reloadInTheme("dark", darkColors);
+  await evaluate(`${themeSwitch}.click()`);
+  await waitForTheme("light");
+  assert.deepEqual(await readColors(), lightColors);
 });
 
 test("title search waits for the last edit and filters the catalog in API order", { timeout: 35_000 }, async (t) => {

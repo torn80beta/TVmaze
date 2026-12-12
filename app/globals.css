@@ -2,12 +2,108 @@
 
 html {
   scrollbar-gutter: stable;
+  color-scheme: dark;
+  --page-background: radial-gradient(ellipse at 50% 30%, #3e241a 0%, #171214 55%, #100f12 100%);
+  --accent: #ffc480;
+  --accent-hover: #ffe1bf;
+  --on-accent: #241b1c;
+  --text: #fff0e4;
+  --muted-text: #e1c5b2;
+  --surface: #241b1c;
+  --poster: #352628;
+  --placeholder: #382a2c;
+  --placeholder-highlight: #4b3635;
+  --card-border: rgb(255 196 128 / 15%);
+  --divider: rgb(255 196 128 / 20%);
+  --panel-border: rgb(255 196 128 / 25%);
+  --control-border: rgb(255 196 128 / 40%);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --page-background: radial-gradient(ellipse at 50% 30%, #fffaf2 0%, #fbf0e3 55%, #f4e5d6 100%);
+  --accent: #773a1e;
+  --accent-hover: #572713;
+  --on-accent: #fffaf2;
+  --text: #302019;
+  --muted-text: #634639;
+  --surface: #fffaf3;
+  --poster: #eedcc9;
+  --placeholder: #f3e4d5;
+  --placeholder-highlight: #e6ceba;
+  --card-border: #e9d3bf;
+  --divider: #dec1a8;
+  --panel-border: #d8b79a;
+  --control-border: #a77b5e;
 }
 
 body {
-  background: radial-gradient(ellipse at 50% 30%, #3e241a 0%, #171214 55%, #100f12 100%);
-  color: #ffc480;
+  background: var(--page-background);
+  color: var(--accent);
   font-family: system-ui, sans-serif;
+}
+
+.theme-switch {
+  --theme-switch-active-icon: var(--on-accent);
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, 2rem);
+  align-items: center;
+  justify-items: center;
+  min-block-size: 2.75rem;
+  padding-inline: 0.25rem;
+  border: 1px solid var(--control-border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.theme-switch::before {
+  position: absolute;
+  inset-inline-start: 0.25rem;
+  inline-size: 2rem;
+  block-size: 2rem;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translateX(100%);
+  content: "";
+}
+
+.theme-switch svg {
+  position: relative;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+}
+
+.theme-switch svg:last-child,
+[data-theme="light"] .theme-switch svg:first-of-type {
+  color: var(--theme-switch-active-icon);
+}
+
+[data-theme="light"] .theme-switch::before {
+  transform: none;
+}
+
+[data-theme="light"] .theme-switch svg:last-child {
+  color: inherit;
+}
+
+.theme-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (forced-colors: active) {
+  .theme-switch {
+    --theme-switch-active-icon: ButtonText;
+    color: ButtonText;
+  }
+
+  .theme-switch::before {
+    border: 2px solid ButtonText;
+  }
 }
 
 .catalog-title {

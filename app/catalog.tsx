@@ -78,10 +78,10 @@ function ShowCard({ show }: { show: Show }) {
 
   return (
     <li className="min-w-0">
-      <article className="h-full overflow-hidden rounded-xl bg-[#241b1c] ring-1 ring-inset ring-[#ffc480]/15">
-        <div className="relative grid aspect-[21/29] place-items-center bg-[#352628]">
+      <article className="h-full overflow-hidden rounded-xl bg-(--surface) ring-1 ring-inset ring-(--card-border)">
+        <div className="relative grid aspect-[21/29] place-items-center bg-(--poster)">
           {posterFailed ? (
-            <span className="px-2 text-center text-sm text-[#e1c5b2]">Poster unavailable</span>
+            <span className="px-2 text-center text-sm text-(--muted-text)">Poster unavailable</span>
           ) : (
             <Image
               src={show.poster}
@@ -94,9 +94,9 @@ function ShowCard({ show }: { show: Show }) {
           )}
         </div>
         <div className="space-y-2 p-3 sm:p-4">
-          <h2 className="text-base leading-tight font-bold text-[#fff0e4] sm:text-lg">{show.name}</h2>
+          <h2 className="text-base leading-tight font-bold text-(--text) sm:text-lg">{show.name}</h2>
           {show.genres.length > 0 && (
-            <p className="text-sm leading-snug text-[#e1c5b2]">{show.genres.join(" · ")}</p>
+            <p className="text-sm leading-snug text-(--muted-text)">{show.genres.join(" · ")}</p>
           )}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm tabular-nums">
             {show.year && <time dateTime={show.year}>{show.year}</time>}
@@ -118,12 +118,12 @@ function CatalogLoading() {
       <p className="mb-4 text-sm" role="status">Loading TV shows…</p>
       <div className="catalog-grid" aria-hidden="true">
         {Array.from({ length: cardCount }, (_, index) => (
-          <div key={index} className="overflow-hidden rounded-xl bg-[#241b1c] motion-safe:animate-pulse">
-            <div className="aspect-[21/29] bg-[#382a2c]" />
+          <div key={index} className="overflow-hidden rounded-xl bg-(--surface) motion-safe:animate-pulse">
+            <div className="aspect-[21/29] bg-(--placeholder)" />
             <div className="space-y-2 p-3 sm:p-4">
-              <div className="h-4 w-3/4 rounded bg-[#4b3635]" />
-              <div className="h-3 w-2/3 rounded bg-[#382a2c]" />
-              <div className="h-3 w-1/3 rounded bg-[#382a2c]" />
+              <div className="h-4 w-3/4 rounded bg-(--placeholder-highlight)" />
+              <div className="h-3 w-2/3 rounded bg-(--placeholder)" />
+              <div className="h-3 w-1/3 rounded bg-(--placeholder)" />
             </div>
           </div>
         ))}
@@ -185,7 +185,7 @@ export default function Catalog() {
         <div className="mb-6 max-w-sm">
           <label className="mb-2 block font-semibold" htmlFor="catalog-search">Search by title</label>
           <input
-            className="w-full rounded-md border border-[#ffc480]/40 bg-[#241b1c] px-3 py-2 text-[#fff0e4] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#ffc480]"
+            className="w-full rounded-md border border-(--control-border) bg-(--surface) px-3 py-2 text-(--text) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--accent)"
             id="catalog-search"
             type="search"
             value={search}
@@ -206,10 +206,10 @@ export default function Catalog() {
 
   if (state.status === "error") {
     return (
-      <div className="rounded-xl border border-[#ffc480]/25 bg-[#241b1c] px-5 py-10 text-center">
-        <p className="mb-4 text-[#fff0e4]" role="alert">Unable to load TV shows. Please try again.</p>
+      <div className="rounded-xl border border-(--panel-border) bg-(--surface) px-5 py-10 text-center">
+        <p className="mb-4 text-(--text)" role="alert">Unable to load TV shows. Please try again.</p>
         <button
-          className="cursor-pointer rounded-md bg-[#ffc480] px-4 py-2 font-semibold text-[#241b1c] hover:bg-[#ffe1bf] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#ffc480]"
+          className="cursor-pointer rounded-md bg-(--accent) px-4 py-2 font-semibold text-(--on-accent) hover:bg-(--accent-hover) focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-(--accent)"
           onClick={() => {
             setState({ status: "loading" });
             setAttempt((current) => current + 1);
