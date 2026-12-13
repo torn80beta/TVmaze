@@ -359,6 +359,134 @@ test("title search waits for the last edit and filters the catalog in API order"
   assert.equal(await status(), "");
 });
 
+test("catalog cards cap wide rows at five and align metadata within every row", { timeout: 35_000 }, async (t) => {
+  const poster = "https://static.tvmaze.com/uploads/images/fixture.jpg";
+  const shows = Array.from({ length: 20 }, (_, index) => ({
+    id: index + 1,
+    name: index === 0 ? "A Series With a Long Title That Wraps Across Several Lines Even on a Wide Screen" : `Show ${index + 1}`,
+    image: { medium: poster },
+    genres: index === 1 ? ["Action", "Adventure", "Science-Fiction", "Thriller"] : index === 2 ? [] : ["Drama"],
+    premiered: index === 4 ? null : "2013-06-24",
+    rating: { average: index === 3 ? null : 8.4 },
+  }));
+  const send = await openChrome(t);
+  const evaluate = browserEvaluator(send);
+
+  await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(${installFixture})(${JSON.stringify(apiUrl)}, ${JSON.stringify(shows)}); window.tvmazeFixtureReady = true;`,
+  });
+  await send("Network.enable");
+  await send("Network.setBlockedURLs", { urls: [poster] });
+  const navigation = await send("Page.navigate", { url: homeUrl });
+  assert.equal(navigation.errorText, undefined);
+  await waitFor(() => evaluate("document.querySelectorAll('article h2').length === 20"), "the catalog cards");
+
+  for (const [width, columns] of [[1920, 5], [1280, 5], [1024, 4], [768, 3], [390, 2]]) {
+    await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    await waitFor(() => evaluate(`innerWidth === ${width}`), `the ${width}px viewport`);
+    const rows = await evaluate(`(() => {
+      const rows = new Map();
+      for (const card of document.querySelectorAll('article')) {
+        const top = card.getBoundingClientRect().top;
+        const row = rows.get(top) ?? [];
+        const title = card.querySelector('h2 button').getBoundingClientRect();
+        row.push({
+          title: title.top,
+          titleHeight: title.height,
+          genre: card.querySelector('p')?.getBoundingClientRect().top,
+          metadata: card.querySelector('.tabular-nums > :first-child')?.getBoundingClientRect().top,
+          bottom: card.getBoundingClientRect().bottom,
+        });
+        rows.set(top, row);
+      }
+      return [...rows.values()];
+    })()`);
+
+    assert.equal(rows[0].length, columns, `Render ${columns} cards per row at ${width}px`);
+    assert.ok(rows[0][0].titleHeight > rows[0][1].titleHeight, "The long title wraps");
+    for (const row of rows) {
+      for (const field of ["title", "genre", "metadata", "bottom"]) {
+        const offsets = row.map((card) => card[field]).filter((offset) => offset !== undefined);
+        if (offsets.length > 1) {
+          assert.ok(Math.max(...offsets) - Math.min(...offsets) < 1, `Align ${field} within the row at ${width}px`);
+        }
+      }
+    }
+  }
+
+  await t.test("the fallback aligns full titles after resizing and filtering", async () => {
+    const lastLoad = await evaluate("performance.timeOrigin");
+    await send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `(() => {
+        const supports = CSS.supports.bind(CSS);
+        CSS.supports = (...args) => args[0] === 'grid-template-rows' && args[1] === 'subgrid'
+          ? false : supports(...args);
+      })();`,
+    });
+    await send("Page.reload");
+    await waitFor(() => evaluate(`performance.timeOrigin !== ${lastLoad} && document.querySelectorAll('article h2').length === 20`),
+      "the catalog without subgrid support");
+    await evaluate(`(() => {
+      for (const sheet of document.styleSheets) {
+        for (let index = sheet.cssRules.length - 1; index >= 0; index--) {
+          const rule = sheet.cssRules[index];
+          if (rule instanceof CSSSupportsRule && rule.conditionText === '(grid-template-rows: subgrid)') {
+            sheet.deleteRule(index);
+          }
+        }
+      }
+    })()`);
+
+    const readFirstRow = () => evaluate(`(() => {
+      const [first, second] = document.querySelectorAll('article');
+      const heading = first.querySelector('h2');
+      const button = heading.querySelector('button');
+      return {
+        display: getComputedStyle(first).display,
+        genreTops: [first, second].map((card) => card.querySelector('p')?.getBoundingClientRect().top),
+        headingHeight: heading.getBoundingClientRect().height,
+        titleHeight: button.getBoundingClientRect().height,
+        titleLines: button.getBoundingClientRect().height / parseFloat(getComputedStyle(button).lineHeight),
+        clamped: button.scrollHeight > button.clientHeight,
+      };
+    })()`);
+    const waitForAlignment = () => waitFor(async () => {
+      const row = await readFirstRow();
+      return row.genreTops[0] === row.genreTops[1] && row.headingHeight === row.titleHeight ? row : null;
+    }, "aligned genres in the fallback row");
+
+    const layouts = [];
+    for (const width of [1920, 350]) {
+      await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await waitFor(() => evaluate(`innerWidth === ${width}`), `the ${width}px fallback viewport`);
+      const layout = await waitForAlignment();
+      assert.equal(layout.display, "flex");
+      assert.equal(layout.clamped, false);
+      layouts.push(layout);
+    }
+    assert.ok(layouts[1].titleLines > 3, "The long title is visible beyond three lines");
+    assert.ok(layouts[1].headingHeight > layouts[0].headingHeight, "The row adjusts when the long title wraps further");
+
+    await evaluate("document.getElementById('catalog-search').focus()");
+    await send("Input.insertText", { text: "Show" });
+    await waitFor(() => evaluate("document.querySelectorAll('article').length === 19"), "the catalog without the long title");
+    await waitFor(async () => (await readFirstRow()).headingHeight < layouts[1].headingHeight,
+      "the shorter heading height after filtering");
+
+    await evaluate("document.getElementById('catalog-search').select()");
+    await send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+    await waitFor(() => evaluate("document.querySelectorAll('article').length === 20"), "all shows after clearing the filter");
+    assert.equal((await waitForAlignment()).headingHeight, layouts[1].headingHeight);
+
+    await evaluate("document.querySelector('article h2 button').click()");
+    const dialogTitle = await waitFor(() => evaluate("document.querySelector('dialog[open] h2')?.textContent"),
+      "the full title in the dialog");
+    assert.equal(dialogTitle, shows[0].name);
+  });
+});
+
 test("show details handle selection, missing data, dismissal, and cast requests", { timeout: 35_000 }, async (t) => {
   const poster = "https://static.tvmaze.com/uploads/images/fixture.jpg";
   const shows = Array.from({ length: 20 }, (_, index) => ({
@@ -396,14 +524,15 @@ test("show details handle selection, missing data, dismissal, and cast requests"
   }));
   const send = await openChrome(t);
   const evaluate = browserEvaluator(send);
-  const buttons = "document.querySelectorAll('article button[aria-haspopup=dialog]')";
+  const cards = "document.querySelectorAll('article.show-card')";
+  const triggers = "document.querySelectorAll('article h2 > button[aria-haspopup=dialog]')";
   const dialog = "document.querySelector('dialog[open]')";
   const waitForTitle = (number) => waitFor(
     () => evaluate(`${dialog}?.querySelector('h2')?.textContent === 'Fixture show ${number}'`),
     `the dialog for show ${number}`,
   );
   const waitForClose = (index) => waitFor(
-    () => evaluate(`!document.querySelector('dialog') && document.activeElement === ${buttons}[${index}]`),
+    () => evaluate(`!document.querySelector('dialog') && document.activeElement === ${triggers}[${index}]`),
     "dialog removal and focus restoration",
   );
 
@@ -452,15 +581,28 @@ test("show details handle selection, missing data, dismissal, and cast requests"
   await send("Network.setBlockedURLs", { urls: [poster] });
   const navigation = await send("Page.navigate", { url: homeUrl });
   assert.equal(navigation.errorText, undefined);
-  await waitFor(() => evaluate(`${buttons}.length === 20`), "the catalog cards");
+  await waitFor(() => evaluate(`${cards}.length === 20`), "the catalog cards");
+  assert.deepEqual(await evaluate(`[...${triggers}].map((button) => button.textContent.trim())`),
+    shows.map(({ name }) => name), "Each show title is its card's dialog button");
+  assert.ok(await evaluate(`[...${cards}].every((card) => card.querySelectorAll('button').length === 1)`));
+  assert.ok(await evaluate(`[...${cards}].every((card) => !card.hasAttribute('role') && card.tabIndex === -1)`));
   assert.deepEqual(await evaluate("window.castFixture.requests"), []);
 
-  const imagePoint = await evaluate(`(() => {
-    const { left, top, width, height } = document.querySelector('article > div').getBoundingClientRect();
-    return { x: left + width / 2, y: top + height / 2 };
-  })()`);
-  await click(imagePoint.x, imagePoint.y);
-  await waitForTitle(1);
+  async function clickCardPart(selector, offset) {
+    const point = await evaluate(`(() => {
+      const part = ${cards}[0].querySelector(${JSON.stringify(selector)});
+      part.scrollIntoView({ block: "center", behavior: "instant" });
+      const { left, top, width, height } = part.getBoundingClientRect();
+      const x = ${offset ? "left + 4" : "left + width / 2"};
+      const y = ${offset ? "top + 4" : "top + height / 2"};
+      return { x, y, hitsPart: part.contains(document.elementFromPoint(x, y)) };
+    })()`);
+    assert.ok(point.hitsPart, `The browser hit ${selector} directly`);
+    await click(point.x, point.y);
+    await waitForTitle(1);
+  }
+
+  await clickCardPart(":scope > div:first-child");
   assert.equal(await evaluate("document.activeElement.textContent"), "Close");
   assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll("p")].map(({ textContent }) => textContent)`), [
     "A summary & details.", "Another paragraph.",
@@ -480,18 +622,42 @@ test("show details handle selection, missing data, dismissal, and cast requests"
   await evaluate(`${dialog}.querySelector('button').click()`);
   await waitForClose(0);
 
+  for (const [selector, offset] of [["h2", false], ["time", false], [":scope > div:last-child", true], ["button", false]]) {
+    await clickCardPart(selector, offset);
+    await press("Escape", "Escape", 27);
+    await waitForClose(0);
+  }
+
+  await evaluate("document.getElementById('catalog-search').focus()");
+  await press("Tab", "Tab", 9);
+  assert.ok(await evaluate(`document.activeElement === ${triggers}[0] && ${triggers}[0].matches(':focus-visible')`));
+  assert.equal(await evaluate(`getComputedStyle(${cards}[0]).outlineStyle`), "solid");
+  await evaluate(`${cards}[0].addEventListener('click', (event) => {
+    window.enterClickedTitle = event.target === ${triggers}[0] && event.detail === 0;
+  }, { once: true })`);
   await evaluate("window.castFixture.defer = true");
   await press("Enter", "Enter", 13);
   await waitForTitle(1);
+  assert.equal(await evaluate("window.enterClickedTitle"), true);
   await waitFor(() => evaluate("typeof window.castFixture.finish === 'function'"), "the pending cast request");
   assert.equal(await evaluate(`${dialog}.querySelectorAll("section").length`), 0);
   await press("Escape", "Escape", 27);
   await waitForClose(0);
+  assert.equal(await evaluate(`getComputedStyle(${triggers}[0]).outlineStyle`), "none");
+  assert.equal(await evaluate(`getComputedStyle(${cards}[0]).outlineStyle`), "solid");
   assert.deepEqual(await evaluate("window.castFixture.aborted"), [1]);
 
-  await evaluate(`${buttons}[1].focus()`);
-  await press(" ", "Space", 32);
+  await press("Tab", "Tab", 9);
+  assert.ok(await evaluate(`document.activeElement === ${triggers}[1]`));
+  await evaluate(`${cards}[1].addEventListener('click', (event) => {
+    window.spaceClickedTitle = event.target === ${triggers}[1] && event.detail === 0;
+  }, { once: true })`);
+  const space = { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
+  await send("Input.dispatchKeyEvent", { ...space, type: "rawKeyDown" });
+  assert.equal(await evaluate("window.spaceClickedTitle"), undefined);
+  await send("Input.dispatchKeyEvent", { ...space, type: "keyUp" });
   await waitForTitle(2);
+  assert.equal(await evaluate("window.spaceClickedTitle"), true);
   await waitFor(() => evaluate("window.castFixture.completed.includes(2)"), "the empty cast response");
   await evaluate(`new Promise((resolve) => {
     window.castFixture.finish();
@@ -505,7 +671,7 @@ test("show details handle selection, missing data, dismissal, and cast requests"
   await click(2, 2);
   await waitForClose(1);
 
-  await evaluate(`${buttons}[2].click()`);
+  await evaluate(`${triggers}[2].click()`);
   await waitForTitle(3);
   await waitFor(() => evaluate("window.castFixture.completed.includes(3)"), "the unsuccessful cast response");
   assert.equal(await evaluate(`${dialog}.querySelectorAll("p, dl, section").length`), 0);

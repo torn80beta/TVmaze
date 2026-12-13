@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 
 const showsUrl = "https://api.tvmaze.com/shows";
 const catalogUrl = `${showsUrl}?page=0`;
@@ -142,11 +142,18 @@ function readCast(payload: unknown): CastMember[] {
 }
 
 function ShowCard({ show, onSelect }: { show: Show; onSelect: (show: Show, trigger: HTMLButtonElement) => void }) {
+  const titleButton = useRef<HTMLButtonElement>(null);
   const [posterFailed, setPosterFailed] = useState(false);
 
   return (
     <li className="min-w-0">
-      <article className="relative h-full rounded-xl bg-(--surface) ring-1 ring-inset ring-(--card-border)">
+      <article
+        className="show-card h-full rounded-xl bg-(--surface) ring-1 ring-inset ring-(--card-border)"
+        onClick={() => {
+          const trigger = titleButton.current;
+          if (trigger) onSelect(show, trigger);
+        }}
+      >
         <div className="relative grid aspect-[21/29] place-items-center overflow-hidden rounded-t-xl bg-(--poster)">
           {posterFailed ? (
             <span className="px-2 text-center text-sm text-(--muted-text)">Poster unavailable</span>
@@ -161,13 +168,13 @@ function ShowCard({ show, onSelect }: { show: Show; onSelect: (show: Show, trigg
             />
           )}
         </div>
-        <div className="space-y-2 p-3 sm:p-4">
+        <div className="show-card-info p-3 sm:p-4">
           <h2 className="text-base leading-tight font-bold text-(--text) sm:text-lg">
             <button
-              className="show-card-trigger text-left"
+              ref={titleButton}
+              className="cursor-pointer text-left focus-visible:outline-none"
               type="button"
               aria-haspopup="dialog"
-              onClick={(event) => onSelect(show, event.currentTarget)}
             >
               {show.name}
             </button>
@@ -175,7 +182,7 @@ function ShowCard({ show, onSelect }: { show: Show; onSelect: (show: Show, trigg
           {show.genres.length > 0 && (
             <p className="text-sm leading-snug text-(--muted-text)">{show.genres.join(" · ")}</p>
           )}
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm tabular-nums">
+          <div className="show-card-meta flex flex-wrap items-center gap-x-3 gap-y-1 text-sm tabular-nums">
             {show.year && <time dateTime={show.year}>{show.year}</time>}
             {show.rating !== undefined && (
               <span className="font-semibold">
@@ -337,6 +344,7 @@ export default function Catalog() {
   const [search, setSearch] = useState("");
   const [titleFilter, setTitleFilter] = useState("");
   const [selectedShow, setSelectedShow] = useState<Show | null>(null);
+  const catalogGrid = useRef<HTMLUListElement>(null);
   const cardTrigger = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
 
@@ -379,6 +387,57 @@ export default function Catalog() {
     };
   }, [attempt]);
 
+  useLayoutEffect(() => {
+    const grid = catalogGrid.current;
+    if (!grid || CSS.supports("grid-template-rows", "subgrid")) return;
+
+    const cards = Array.from(grid.children).flatMap((card) => {
+      const title = card.querySelector<HTMLHeadingElement>("h2");
+      return title ? [{ card, title }] : [];
+    });
+
+    function clearTitleHeights() {
+      for (const { title } of cards) title.style.minBlockSize = "";
+    }
+
+    function alignTitles() {
+      clearTitleHeights();
+      const rows = new Map<number, { height: number; titles: HTMLHeadingElement[] }>();
+      for (const { card, title } of cards) {
+        const top = card.getBoundingClientRect().top;
+        const row = rows.get(top) ?? { height: 0, titles: [] };
+        row.height = Math.max(row.height, title.getBoundingClientRect().height);
+        row.titles.push(title);
+        rows.set(top, row);
+      }
+
+      for (const { height, titles } of rows.values()) {
+        for (const title of titles) title.style.minBlockSize = `${height}px`;
+      }
+    }
+
+    alignTitles();
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        alignTitles();
+      });
+    });
+    observer.observe(grid);
+    for (const { title } of cards) {
+      const button = title.querySelector("button");
+      if (button) observer.observe(button);
+    }
+
+    return () => {
+      observer.disconnect();
+      window.cancelAnimationFrame(frame);
+      clearTitleHeights();
+    };
+  }, [state, titleFilter]);
+
   if (state.status === "ready") {
     const matchingShows = state.shows.filter((show) => show.name.toLowerCase().includes(titleFilter));
 
@@ -399,7 +458,7 @@ export default function Catalog() {
           {matchingShows.length === 0 && <p>No TV shows found.</p>}
         </div>
         {matchingShows.length > 0 && (
-          <ul className="catalog-grid" aria-label="TV shows">
+          <ul ref={catalogGrid} className="catalog-grid" aria-label="TV shows">
             {matchingShows.map((show) => (
               <ShowCard key={show.id} show={show} onSelect={(selection, trigger) => {
                 cardTrigger.current = trigger;
